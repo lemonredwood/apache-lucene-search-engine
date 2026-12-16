@@ -1,104 +1,113 @@
-# CS7IS3 Assignment 2: Search Engine (Round 1)
+# Apache Lucene Search Engine (TREC Disk 4 & 5)
 
-Build a Lucene search engine for the TREC "Assignment Two" collection. Each time you push to `main`, your code is built, run and scored automatically, and your score appears on the live leaderboard:
+An ad-hoc search engine built on **Apache Lucene 9.9** for the TREC Disk 4 & 5 news collection (Financial Times, LA Times, FBIS and the Federal Register, about 528k documents). It indexes the collection, runs the 50 TREC topics (401–450), and writes a standard TREC run file that can be scored with `trec_eval`-style metrics.
 
-**https://leaderboard.qrameez.in**
+Built for the CS7IS3 Information Retrieval & Web Search module at Trinity College Dublin.
 
-You can push as often as you like during round 1. The leaderboard shows the score of your latest graded commit on `main`.
+## Results
 
-## What's in this repository
+Scored on the 25 topics with public relevance judgements (401–425), 1000 documents per topic:
+
+| MAP | P@5 | P@10 | P@20 | nDCG@20 | MRR | R-Prec | Recall@1000 |
+|---:|---:|---:|---:|---:|---:|---:|---:|
+| **0.4311** | 0.6800 | 0.6440 | 0.5920 | 0.6337 | 0.8125 | 0.4543 | 0.8254 |
+
+## How it works
 
 ```
-├── pom.xml                       Maven build (Java 17, Lucene 9.9.2). Don't rename the jar.
-├── topics                        The 50 search topics (401–450)
-├── qrels.assignment2.part1       Relevance judgements for topics 401–425, for checking scores locally
-├── run-local.sh                  Runs the same steps as the grader on your machine
+topic ─► QueryBuilder ─► BM25 search ─► RM3 expansion ─► BM25 search
+      ─► best-passage re-scoring ─► source prior ─► score regularisation ─► run file
+```
+
+**Indexing** (`Indexer`, `TrecDocParser`)
+- A tolerant SGML parser handles the four sources' different title tags and the Federal Register's malformed markup. One unreadable file never stops the run.
+- Two indexes are built in parallel: a **document index** (with term vectors, for feedback and similarity) and a **passage index** of overlapping 150-word windows.
+
+**Text analysis** (`TrecAnalyzer`, `DialectFilter`)
+- StandardTokenizer → possessive removal → lowercase → ASCII folding → **British→American spelling normalisation** → SMART stop list → Porter stemming.
+- The dialect filter matters because the Financial Times (~40% of the collection) is British English while the topics are American: without it, "tires" never matches "tyres".
+- The analyzer name is stored in the index so search always uses the same pipeline.
+
+**Query construction** (`QueryBuilder`, `TopicParser`)
+- Title, description and narrative are weighted separately (1.0 / 0.5 / 0.3).
+- Narrative sentences describing *non*-relevant documents are dropped, as are topic boilerplate words ("documents", "relevant", "discuss").
+- Sloppy phrase clauses reward title word pairs appearing close together (a simplified Sequential Dependence Model).
+- A small extra boost is given to matches in the headline field.
+
+**Ranking** (`Searcher`, `Rm3`, `ScoreRegularizer`)
+- **BM25** (k1 = 0.6, b = 0.75); LM-Dirichlet and Jelinek-Mercer are also supported.
+- **RM3 pseudo-relevance feedback**: 40 expansion terms from the top 10 documents, interpolated 50/50 with the original query.
+- **Best-passage evidence (MaxP)**: each document's score is mixed with the score of its best passage.
+- **Source prior**: Federal Register documents are down-weighted (×0.85), since they are over-retrieved for these news-style topics.
+- **Score regularisation** (Diaz, 2005): the top 500 scores are smoothed over each document's 10 nearest neighbours by tf-idf cosine similarity, based on the cluster hypothesis.
+- Topics run in parallel; ties are broken by DOCNO so runs are reproducible.
+
+## Project structure
+
+```
+├── pom.xml                      Maven build (Java 17, Lucene 9.9.2)
+├── run-local.sh                 Build → index → search → validate → score
+├── topics                       TREC topics 401–450
+├── qrels.assignment2.part1      Relevance judgements for topics 401–425 (evaluation only)
 ├── tools/
-│   ├── evaluate.py               The scoring script the grader uses
-│   └── check_run.py              Checks your run file's format
-└── src/main/java/org/cs7is3/
-    ├── App.java                  Command-line entry point (already done)
-    ├── Indexer.java              TODO: build the index
-    └── Searcher.java             TODO: search the topics, write the run file
+│   ├── evaluate.py              Computes MAP, P@k, nDCG@k, MRR, R-Prec, recall
+│   └── check_run.py             Validates the run file format
+└── src/main/
+    ├── java/org/cs7is3/
+    │   ├── App.java             CLI entry point (index / search)
+    │   ├── TrecDocParser.java   SGML document parser
+    │   ├── Indexer.java         Document and passage indexes
+    │   ├── TrecAnalyzer.java    Configurable analysis pipeline
+    │   ├── DialectFilter.java   British → American spelling filter
+    │   ├── TopicParser.java     TREC topic parser
+    │   ├── QueryBuilder.java    Weighted query + proximity clauses
+    │   ├── Rm3.java             RM3 query expansion
+    │   ├── ScoreRegularizer.java  Nearest-neighbour score smoothing
+    │   └── Searcher.java        Retrieval pipeline and run-file writer
+    └── resources/
+        ├── stopwords.txt        SMART stop list
+        └── uk2us.txt            British → American spelling pairs
 ```
-
-There's no GitHub Actions workflow here on purpose: grading runs on the course's own grader, Actions are turned off for team repositories, and you don't need to set any secrets.
 
 ## Getting started
 
-1. **Install** Java 17 or newer, Maven 3.9+, and Python 3.
-2. **Get the dataset** from the course page and put the `Assignment Two/` folder in the repository root. It's in `.gitignore`, so it won't be committed.
-3. **Implement** `Indexer.buildIndex` and `Searcher.searchTopics`.
-4. **Test everything locally:**
-   ```bash
-   ./run-local.sh
-   ```
-   This builds the jar, indexes the dataset, searches all topics, checks `runs/student.run`, and scores it with `qrels.assignment2.part1`. After the first full run, use `SKIP_INDEX=1 ./run-local.sh` to re-run only the search.
-5. **Push to `main`.**
+**Requirements:** Java 17+, Maven 3.9+, Python 3.
 
-## What happens when you push
+The document collection (TREC Disk 4 & 5, minus the Congressional Record) is licensed by NIST and is **not included**. Place it in a folder named `Assignment Two/` at the repository root (it is git-ignored), or point `DOCS` at it.
 
-1. The grader picks up your commit. A **"CS7IS3 grader"** check appears next to the commit on GitHub (in the commit list, or the ✓/✗ beside the latest commit), showing *Pending*, then *Grading*, then the result.
-2. **Build and run:** in a container with no network access, the grader runs:
-   ```bash
-   mvn clean package
-   java -jar target/cs7is3-search-1.0.0.jar index  --docs <dataset> --index index
-   java -jar target/cs7is3-search-1.0.0.jar search --index index --topics topics --output runs/student.run --numDocs 1000
-   ```
-   The dataset path is set by the grader, so read it from `--docs` and never hard-code it.
-3. **Score and submit:** the grader checks `runs/student.run`, scores it with `tools/evaluate.py`, and posts the scores to the leaderboard. The check on your commit then shows your MAP, or the reason it failed with the last lines of the error.
+Run the full pipeline:
 
-If you push again before grading starts, only your newest commit is graded. Pushes to other branches aren't graded, so use branches for experiments.
+```bash
+./run-local.sh                       # build, index, search, check and score
+SKIP_INDEX=1 ./run-local.sh          # reuse the existing index, search only
+DOCS=/path/to/collection ./run-local.sh
+```
 
-### Limits
+Or run the steps by hand:
 
-| | Limit |
-|---|---|
-| Build | 10 minutes |
-| Indexing | 20 minutes |
-| Searching all topics | 5 minutes |
-| Java memory | 8 GB |
-| Repository size | 50 MB (no dataset, indexes or run files) |
-| Network | None. Maven dependencies are pre-installed for the versions in `pom.xml`. Ask before adding a new dependency |
-
-A job that goes over a limit fails and gets no score. Your previous score stays on the leaderboard.
+```bash
+mvn clean package
+java -jar target/cs7is3-search-1.0.0.jar index  --docs "Assignment Two" --index index
+java -jar target/cs7is3-search-1.0.0.jar search --index index --topics topics \
+     --output runs/student.run --numDocs 1000
+python3 tools/check_run.py runs/student.run --topics topics
+python3 tools/evaluate.py qrels.assignment2.part1 runs/student.run
+```
 
 ## Run file format
 
-One line per document, at most 1000 per topic:
+One line per retrieved document, up to 1000 per topic:
 
 ```
-401 Q0 FBIS3-10082 1 12.3456 my-run
+401 Q0 FBIS3-10082 1 12.345600 bm25-rm3-psg-reg
 ```
 
-The columns are: topic number, the literal text `Q0`, the document's `DOCNO`, rank, score and a run tag.
+Columns: topic number, the literal `Q0`, document DOCNO, rank, score, run tag.
 
-- **Documents are ranked by score**, highest first, as in `trec_eval`. The rank column is ignored.
-- **Each document may appear only once per topic.**
-- **Every topic needs results.** A topic with no results scores 0.
+## References
 
-Check your file before pushing:
-```bash
-python3 tools/check_run.py runs/student.run
-```
-
-## Metrics
-
-The leaderboard ranks teams by **MAP** (mean average precision), and also shows P@5 and nDCG@20. `tools/evaluate.py` also reports P@10, P@20, P@100, recall, MRR, R-precision and nDCG at several cut-offs. Running it locally with the same qrels gives the same numbers as the grader.
-
-## Rules
-
-- **Your code must not read any qrels file** or use relevance judgements in any way. A submission that does is disqualified.
-- **Don't change the commands, the jar name or the main class.** The grader depends on them.
-- **Only commit source code and small configuration files.** Don't commit the dataset, indexes or run files.
-- **Work only in your team's repository**, and don't share code between teams.
-
-## Troubleshooting
-
-| Problem | What to check |
-|---|---|
-| Check fails at build | Run `mvn clean package` locally. Make sure `target/cs7is3-search-1.0.0.jar` is created |
-| Fails while indexing | Read the error lines in the check's details. Check that a single bad document can't stop the run, and look at memory use |
-| `check_run.py` errors | Check for duplicate documents, missing topics, or lines without 6 columns |
-| MAP is 0 | Make sure your docnos match `<DOCNO>` exactly, with no spaces, and that the topic numbers are right |
-| Score not on the leaderboard | Check that the grader check on your commit passed and that you pushed to `main` |
+- Robertson & Zaragoza (2009). *The Probabilistic Relevance Framework: BM25 and Beyond.*
+- Lavrenko & Croft (2001). *Relevance-Based Language Models.*; Abdul-Jaleel et al. (2004), RM3.
+- Callan (1994). *Passage-Level Evidence in Document Retrieval.*
+- Metzler & Croft (2005). *A Markov Random Field Model for Term Dependencies.*
+- Diaz (2005). *Regularizing Ad Hoc Retrieval Scores.*
